@@ -39,7 +39,7 @@ app.get('/raceids', asyncWrapper(async (req, res) => {
 app.get('/races/:raceid', asyncWrapper(async (req, res) => {
   const { raceid } = req.params
 
-  if (raceid.length !== 16) {
+  if (typeof raceid !== 'string' || raceid.length !== 16) {
     res.status(400).send('Bad raceid parameter')
     return
   }
