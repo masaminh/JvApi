@@ -1,6 +1,5 @@
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { pipeline } from 'node:stream/promises'
 import * as tar from 'tar'
 import FsWrapper from './wrapper/fs_wrapper'
 import AwsS3 from './awss3'
@@ -31,8 +30,9 @@ export default async function getJvData (bucket: string, key: string): Promise<J
     let fileCount = 0
     let totalSize = 0
 
-    await pipeline(objectStream, tar.x({
-      C: jvDataDir,
+    await tar.x({
+      input: objectStream,
+      cwd: jvDataDir,
       filter: (path, entry) => {
         fileCount += 1
         if (fileCount > TAR_MAX_FILES) {
@@ -46,7 +46,7 @@ export default async function getJvData (bucket: string, key: string): Promise<J
 
         return true
       },
-    }))
+    })
 
     const properties = JSON.parse(await FsWrapper.readFileString(join(jvDataDir, 'properties'), 'utf-8'))
 

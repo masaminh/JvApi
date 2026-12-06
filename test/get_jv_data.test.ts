@@ -1,5 +1,5 @@
 import * as tar from 'tar'
-import { Readable, Transform } from 'node:stream'
+import { Readable } from 'node:stream'
 import getJvData from '../src/get_jv_data'
 import FsWrapper from '../src/wrapper/fs_wrapper'
 import AwsS3 from '../src/awss3'
@@ -7,6 +7,17 @@ import AwsS3 from '../src/awss3'
 vitest.mock('../src/wrapper/fs_wrapper')
 vitest.mock('../src/awss3')
 vitest.mock('tar')
+
+type Entry = { path: string, size: number }
+
+function mockExtract (entries: Entry[]) {
+  return vitest.spyOn(tar, 'x')
+    .mockImplementation(async (options) => {
+      for (const { path, size } of entries) {
+        options.filter?.(path, { size } as tar.ReadEntry)
+      }
+    })
+}
 
 describe('get_jv_data', () => {
   beforeEach(() => {
@@ -16,22 +27,13 @@ describe('get_jv_data', () => {
   it('getJvData', async () => {
     const mkdtempMock = vitest.spyOn(FsWrapper, 'mkdtemp')
       .mockResolvedValue('/TEMPDIR')
+    const objectStream = Readable.from([Buffer.from('OBJECT')])
     const getObjectMock = vitest.spyOn(AwsS3, 'getObject')
-      .mockResolvedValue(Readable.from([Buffer.from('OBJECT')]))
-    const untarStream = new Transform({
-      transform: (chunk, encoding, callback) => callback(null, chunk),
-    })
-    const bufs: Buffer[] = []
-    untarStream.on('data', (chunk) => { bufs.push(chunk) })
-    let untarStreamBuf: Buffer = Buffer.from('')
-    untarStream.on('end', () => { untarStreamBuf = Buffer.concat(bufs) })
-    const untarMock = vitest.spyOn(tar, 'x')
-      .mockImplementation((options) => {
-        const func = options.filter
-        func?.('properties', { size: 100 } as tar.ReadEntry)
-        func?.('data', { size: 100 } as tar.ReadEntry)
-        return untarStream as unknown as tar.Unpack
-      })
+      .mockResolvedValue(objectStream)
+    const untarMock = mockExtract([
+      { path: 'properties', size: 100 },
+      { path: 'data', size: 100 },
+    ])
     const readFileStringMock = vitest.spyOn(FsWrapper, 'readFileString')
       .mockResolvedValue('{"JvlinkVersion":"1234"}')
     const readFileBufferMock = vitest.spyOn(FsWrapper, 'readFileBuffer')
@@ -42,8 +44,7 @@ describe('get_jv_data', () => {
     expect(getObjectMock).toHaveBeenCalledTimes(1)
     expect(getObjectMock).toHaveBeenCalledWith('BUCKET', 'KEY')
     expect(untarMock).toHaveBeenCalledTimes(1)
-    expect(untarMock).toHaveBeenCalledWith(expect.objectContaining({ C: '/TEMPDIR' }))
-    expect(untarStreamBuf.toString()).toBe('OBJECT')
+    expect(untarMock).toHaveBeenCalledWith(expect.objectContaining({ input: objectStream, cwd: '/TEMPDIR' }))
     expect(readFileStringMock).toHaveBeenCalledTimes(1)
     expect(readFileStringMock).toHaveBeenCalledWith('/TEMPDIR/properties', 'utf-8')
     expect(readFileBufferMock).toHaveBeenCalledTimes(1)
@@ -60,16 +61,10 @@ describe('get_jv_data', () => {
       .mockResolvedValue('/TEMPDIR')
     vitest.spyOn(AwsS3, 'getObject')
       .mockResolvedValue(Readable.from([Buffer.from('OBJECT')]))
-    const untarStream = new Transform({
-      transform: (chunk, encoding, callback) => callback(null, chunk),
-    })
-    vitest.spyOn(tar, 'x')
-      .mockImplementation((options) => {
-        const func = options.filter
-        func?.('properties', { size: 100 } as tar.ReadEntry)
-        func?.('data', { size: 100 } as tar.ReadEntry)
-        return untarStream as unknown as tar.Unpack
-      })
+    mockExtract([
+      { path: 'properties', size: 100 },
+      { path: 'data', size: 100 },
+    ])
     vitest.spyOn(FsWrapper, 'readFileString')
       .mockResolvedValue('{"badformat":"1234"}')
     await expect(() => getJvData('BUCKET', 'KEY')).rejects.toThrow()
@@ -80,18 +75,12 @@ describe('get_jv_data', () => {
       .mockResolvedValue('/TEMPDIR')
     vitest.spyOn(AwsS3, 'getObject')
       .mockResolvedValue(Readable.from([Buffer.from('OBJECT')]))
-    const untarStream = new Transform({
-      transform: (chunk, encoding, callback) => callback(null, chunk),
-    })
-    vitest.spyOn(tar, 'x')
-      .mockImplementation((options) => {
-        const func = options.filter
-        func?.('properties', { size: 100 } as tar.ReadEntry)
-        func?.('data', { size: 100 } as tar.ReadEntry)
-        func?.('unknown', { size: 100 } as tar.ReadEntry)
-        return untarStream as unknown as tar.Unpack
-      })
-    await expect(() => getJvData('BUCKET', 'KEY')).rejects.toThrow()
+    mockExtract([
+      { path: 'properties', size: 100 },
+      { path: 'data', size: 100 },
+      { path: 'unknown', size: 100 },
+    ])
+    await expect(() => getJvData('BUCKET', 'KEY')).rejects.toThrow('Reached max. number of files')
   })
 
   it('getJvData: ファイルが大きすぎる.', async () => {
@@ -99,16 +88,10 @@ describe('get_jv_data', () => {
       .mockResolvedValue('/TEMPDIR')
     vitest.spyOn(AwsS3, 'getObject')
       .mockResolvedValue(Readable.from([Buffer.from('OBJECT')]))
-    const untarStream = new Transform({
-      transform: (chunk, encoding, callback) => callback(null, chunk),
-    })
-    vitest.spyOn(tar, 'x')
-      .mockImplementation((options) => {
-        const func = options.filter
-        func?.('properties', { size: 100 } as tar.ReadEntry)
-        func?.('data', { size: 1 * 1000 * 1000 - 99 } as tar.ReadEntry)
-        return untarStream as unknown as tar.Unpack
-      })
-    await expect(() => getJvData('BUCKET', 'KEY')).rejects.toThrow()
+    mockExtract([
+      { path: 'properties', size: 100 },
+      { path: 'data', size: 1 * 1000 * 1000 - 99 },
+    ])
+    await expect(() => getJvData('BUCKET', 'KEY')).rejects.toThrow('Reached max. size')
   })
 })
